@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>StudyBuddy AI Agent</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f7f6f3;--fg:#1f1e1c;--card:#fff;--ac:#c96442;--bd:#e3e0d9;--mute:#76726a}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1a18;--fg:#eeece6;--card:#2a2825;--bd:#3a3733;--mute:#9a958b}}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif;display:flex;flex-direction:column}
+header{padding:10px 14px;border-bottom:1px solid var(--bd);display:flex;justify-content:space-between;align-items:center;gap:8px}
+#tm{font-size:13px;background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:3px 9px;display:none}
+.pane{flex:1;overflow-y:auto;padding:12px;display:none;flex-direction:column;gap:8px}
+.pane.on{display:flex}
+.m{max-width:86%;padding:9px 13px;border-radius:16px;white-space:pre-wrap;word-wrap:break-word;background:var(--card);border:1px solid var(--bd);align-self:flex-start}
+.m.me{align-self:flex-end;background:var(--ac);color:#fff;border-color:var(--ac)}
+.m.tool{font-size:13px;color:var(--mute);background:transparent;border-style:dashed}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:8px 12px 0}
+.chip{flex:none;font-size:13px;padding:6px 11px;border-radius:14px;background:var(--card);color:var(--fg);border:1px solid var(--bd)}
+.bar{display:flex;gap:8px;padding:8px 12px;align-items:center}
+input[type=text]{flex:1;font:inherit;padding:10px 14px;border-radius:20px;border:1px solid var(--bd);background:var(--card);color:var(--fg);min-width:0}
+button{font:inherit;border:0;border-radius:20px;padding:10px 16px;background:var(--ac);color:#fff}
+button:disabled{opacity:.5}
+nav{display:flex;border-top:1px solid var(--bd)}
+nav button{flex:1;background:none;color:var(--mute);border-radius:0;padding:11px 0;font-size:14px}
+nav button.on{color:var(--ac);font-weight:600}
+.row{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px 12px}
+.row.done span{text-decoration:line-through;color:var(--mute)}
+.row span{flex:1}
+.row .x{background:none;color:var(--mute);padding:2px 8px}
+.note{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px 12px;white-space:pre-wrap}
+.note h4{margin:0 0 4px}
+.empty{color:var(--mute);text-align:center;margin-top:30px}
+.src{font-size:12px;color:var(--mute)}
+</style>
+</head>
+<body>
+<header><b>🎓 StudyBuddy</b><span id="tm"></span><span><button id="ky" class="chip" style="padding:3px 9px">🔑</button> <span id="st" class="src">ready</span></span></header>
+<section id="p-chat" class="pane on"></section>
+<section id="p-tasks" class="pane"></section>
+<section id="p-notes" class="pane"></section>
+<div id="cb">
+<div class="chips" id="chips"></div>
+<div class="bar"><input type="text" id="q" placeholder="Message StudyBuddy…" autocomplete="off"><button id="go">Send</button></div>
+</div>
+<div class="bar" id="tb" style="display:none"><input type="text" id="tq" placeholder="Add a task…" autocomplete="off"><button id="ta">Add</button></div>
+<nav>
+<button class="on" data-t="chat">💬 Chat</button>
+<button data-t="tasks">✅ Tasks <span id="tc"></span></button>
+<button data-t="notes">📝 Notes</button>
+</nav>
+<script>
+const $=id=>document.getElementById(id);
+const MODEL="openai/gpt-oss-120b";
+const SYS="You are StudyBuddy, a friendly AI study assistant agent. Answer in English, clearly and concisely, in plain text without markdown symbols. You have tools: calculator, convert_units, add_task, list_tasks, complete_task, save_note, list_notes, start_timer, get_datetime. Use a tool whenever it fits (arithmetic, conversions, to-dos, notes, timers, current date). For quizzes ask one question at a time. For study plans create tasks with add_task.";
+let tasks=[],notes=[],history=[],tid=0,tmEnd=0,tmLabel="";
+
+function load(){try{tasks=JSON.parse(localStorage.getItem("sb_tasks")||"[]");notes=JSON.parse(localStorage.getItem("sb_notes")||"[]")}catch(e){}}
+function save(){try{localStorage.setItem("sb_tasks",JSON.stringify(tasks));localStorage.setItem("sb_notes",JSON.stringify(notes))}catch(e){}}
+
+function tab(t){
+  document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.t===t));
+  ["chat","tasks","notes"].forEach(n=>$("p-"+n).classList.toggle("on",n===t));
+  $("cb").style.display=t==="chat"?"":"none";
+  $("tb").style.display=t==="tasks"?"":"none";
+  if(t==="tasks")renderTasks();if(t==="notes")renderNotes();
+}
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>tab(b.dataset.t));
+
+function add(text,cls){const d=document.createElement("div");d.className="m "+(cls||"");d.textContent=text;const l=$("p-chat");l.appendChild(d);l.scrollTop=l.scrollHeight;return d}
+function renderTasks(){
+  const p=$("p-tasks");p.textContent="";
+  const open=tasks.filter(t=>!t.done).length;$("tc").textContent=open?"("+open+")":"";
+  if(!tasks.length){const e=document.createElement("div");e.className="empty";e.textContent="No tasks yet.";p.appendChild(e);return}
+  tasks.forEach(t=>{
+    const r=document.createElement("div");r.className="row"+(t.done?" done":"");
+    const c=document.createElement("input");c.type="checkbox";c.checked=t.done;c.onchange=()=>{t.done=c.checked;save();renderTasks()};
+    const s=document.createElement("span");s.textContent=t.title+(t.due?" · due "+t.due:"");
+    const x=document.createElement("button");x.className="x";x.textContent="✕";x.onclick=()=>{tasks=tasks.filter(k=>k!==t);save();renderTasks()};
+    r.append(c,s,x);p.appendChild(r);
+  });
+}
+function renderNotes(){
+  const p=$("p-notes");p.textContent="";
+  if(!notes.length){const e=document.createElement("div");e.className="empty";e.textContent="No notes yet. Ask StudyBuddy to save a note.";p.appendChild(e);return}
+  notes.slice().reverse().forEach(n=>{
+    const d=document.createElement("div");d.className="note";
+    const h=document.createElement("h4");h.textContent=n.title;
+    const b=document.createElement("div");b.textContent=n.content;
+    const x=document.createElement("button");x.className="x";x.textContent="Delete";x.style.cssText="background:none;color:var(--mute);padding:4px 0;margin-top:6px";
+    x.onclick=()=>{notes=notes.filter(k=>k!==n);save();renderNotes()};
+    d.append(h,b,x);p.appendChild(d);
+  });
+}
+
+function tick(){
+  const el=$("tm");
+  if(!tmEnd){el.style.display="none";return}
+  const s=Math.max(0,Math.round((tmEnd-Date.now())/1000));
+  el.style.display="inline-block";el.textContent="⏱ "+Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+" "+tmLabel;
+  if(s===0){tmEnd=0;clearInterval(tid);add("⏱ Time is up: "+tmLabel+"!","tool");el.style.display="none";try{navigator.vibrate&&navigator.vibrate(300)}catch(e){}}
+}
+
+function calc(expr){
+  const e=String(expr).replace(/×/g,"*").replace(/÷/g,"/").replace(/\^/g,"**");
+  if(!/^[0-9+\-*/().%\s]+$/.test(e))throw new Error("Invalid expression");
+  const v=Function('"use strict";return ('+e+')')();
+  if(!Number.isFinite(v))throw new Error("No result");
+  return String(Math.round(v*1e10)/1e10);
+}
+const U={length:{m:1,km:1000,cm:.01,mm:.001,mi:1609.344,ft:.3048,in:.0254,yd:.9144},mass:{kg:1,g:.001,mg:1e-6,lb:.45359237,oz:.0283495},volume:{l:1,ml:.001,gal:3.78541,cup:.236588,floz:.0295735},time:{s:1,min:60,h:3600,day:86400,week:604800}};
+function conv(v,from,to){
+  from=from.toLowerCase();to=to.toLowerCase();
+  const T={c:1,f:1,k:1};
+  if(T[from]&&T[to]){let c=from==="c"?v:from==="f"?(v-32)*5/9:v-273.15;return to==="c"?c:to==="f"?c*9/5+32:c+273.15}
+  for(const k in U)if(U[k][from]&&U[k][to])return v*U[k][from]/U[k][to];
+  throw new Error("Unsupported units");
+}
+const out=m=>{add("🔧 "+m,"tool")};
+const tools=[
+ {name:"calculator",description:"Evaluate a math expression. Supports + - * / % ^ and parentheses.",inputSchema:{type:"object",properties:{expr:{type:"string"}},required:["expr"]},
+  execute:async i=>{const r=calc(i.expr);out(i.expr+" = "+r);return r}},
+ {name:"convert_units",description:"Convert a value between units. Length: m km cm mm mi ft in yd. Mass: kg g mg lb oz. Volume: l ml gal cup floz. Time: s min h day week. Temperature: c f k.",inputSchema:{type:"object",properties:{value:{type:"number"},from:{type:"string"},to:{type:"string"}},required:["value","from","to"]},
+  execute:async i=>{const r=Math.round(conv(i.value,i.from,i.to)*1e6)/1e6;out(i.value+" "+i.from+" = "+r+" "+i.to);return String(r)}},
+ {name:"add_task",description:"Add a to-do item to the task list.",inputSchema:{type:"object",properties:{title:{type:"string"},due:{type:"string"}},required:["title"]},
+  execute:async i=>{tasks.push({id:Date.now()+Math.random(),title:i.title,due:i.due||"",done:false});save();renderTasks();out("Task added: "+i.title);return "added"}},
+ {name:"list_tasks",description:"List all tasks with numbers and status.",inputSchema:{type:"object",properties:{}},
+  execute:async()=>tasks.length?tasks.map((t,n)=>(n+1)+". "+t.title+(t.due?" (due "+t.due+")":"")+(t.done?" [done]":" [open]")).join("\n"):"No tasks."},
+ {name:"complete_task",description:"Mark a task as done by its number.",inputSchema:{type:"object",properties:{number:{type:"integer"}},required:["number"]},
+  execute:async i=>{const t=tasks[i.number-1];if(!t)throw new Error("No such task");t.done=true;save();renderTasks();out("Completed: "+t.title);return "done"}},
+ {name:"save_note",description:"Save a study note with a title and content.",inputSchema:{type:"object",properties:{title:{type:"string"},content:{type:"string"}},required:["title","content"]},
+  execute:async i=>{notes.push({title:i.title,content:i.content});save();out("Note saved: "+i.title);return "saved"}},
+ {name:"list_notes",description:"Return saved notes.",inputSchema:{type:"object",properties:{}},
+  execute:async()=>notes.length?notes.map(n=>n.title+": "+n.content).join("\n---\n").slice(0,3000):"No notes."},
+ {name:"start_timer",description:"Start a countdown timer in minutes.",inputSchema:{type:"object",properties:{minutes:{type:"number"},label:{type:"string"}},required:["minutes"]},
+  execute:async i=>{const m=Math.min(Math.max(i.minutes,.1),180);tmEnd=Date.now()+m*60000;tmLabel=i.label||"Focus";clearInterval(tid);tid=setInterval(tick,1000);tick();out("Timer started: "+m+" min");return "started"}},
+ {name:"get_datetime",description:"Get the current local date and time.",inputSchema:{type:"object",properties:{}},
+  execute:async()=>new Date().toString()}
+];
+
+// ---- Groq (free) ----
+function getKey(force){
+  let k="";try{k=localStorage.getItem("sb_gkey")||""}catch(e){}
+  if(!k||force){k=(prompt("Paste your free Groq API key (gsk_...)")||"").trim();
+    if(k){try{localStorage.setItem("sb_gkey",k)}catch(e){}}}
+  return k;
+}
+async function api(messages,key){
+  const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",
+    headers:{"content-type":"application/json","authorization":"Bearer "+key},
+    body:JSON.stringify({model:MODEL,max_tokens:2000,
+      messages:[{role:"system",content:SYS}].concat(messages),
+      tools:tools.map(t=>({type:"function",function:{name:t.name,description:t.description,parameters:t.inputSchema}}))})});
+  const d=await r.json();
+  if(!r.ok)throw new Error((d.error&&d.error.message)||("HTTP "+r.status));
+  return d.choices[0].message;
+}
+async function send(text){
+  text=(text||$("q").value).trim();if(!text)return;
+  $("q").value="";add(text,"me");
+  $("go").disabled=true;$("st").textContent="thinking…";
+  const keep=history.length;
+  history.push({role:"user",content:text});
+  const o=add("…");
+  try{
+    const key=getKey();
+    if(!key){o.textContent="A Groq API key is needed. Tap 🔑 to add one.";history.length=keep;return}
+    let all="";
+    for(let n=0;n<8;n++){
+      const g=await api(history,key);
+      const m={role:"assistant",content:g.content||null};
+      if(g.tool_calls&&g.tool_calls.length)m.tool_calls=g.tool_calls;
+      history.push(m);
+      if(g.content){all+=(all?"\n\n":"")+g.content;o.textContent=all;$("p-chat").scrollTop=1e9}
+      if(!m.tool_calls)break;
+      for(const tc of m.tool_calls){
+        let c;
+        try{const inp=JSON.parse(tc.function.arguments||"{}");c=String(await tools.find(x=>x.name===tc.function.name).execute(inp))}
+        catch(e){c="Error: "+e.message}
+        history.push({role:"tool",tool_call_id:tc.id,content:c});
+      }
+    }
+    if(!all)o.textContent="(done)";
+  }catch(e){
+    history.length=keep;
+    o.textContent="Error: "+((e&&e.message)||"unknown");
+  }finally{$("go").disabled=false;$("st").textContent="ready"}
+}
+$("go").onclick=()=>send();
+$("q").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();send()}});
+$("ta").onclick=()=>{const v=$("tq").value.trim();if(!v)return;tasks.push({id:Date.now(),title:v,due:"",done:false});$("tq").value="";save();renderTasks()};
+$("tq").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();$("ta").click()}});
+$("ky").onclick=()=>getKey(true);
+
+[["🧠 Quiz me","Quiz me on a topic of my choice. First ask me which topic."],
+ ["📅 Study plan","Help me build a study plan. Ask me my subject and deadline, then add the steps as tasks."],
+ ["💡 Explain simply","Explain a concept to me simply. Ask me which one."],
+ ["🍅 Pomodoro","Start a 25 minute focus timer."],
+ ["🔁 Convert","How many kilometers is 26.2 miles?"]
+].forEach(([l,p])=>{const b=document.createElement("button");b.className="chip";b.textContent=l;b.onclick=()=>send(p);$("chips").appendChild(b)});
+
+load();renderTasks();
+add("Hi! I'm StudyBuddy, an AI agent with a calculator, unit converter, tasks, notes and a focus timer. Try a quick action, tap 🎤 to talk, or just ask me anything.");
+
+// ---- Voice input (Groq Whisper) ----
+(function(){
+  const bar=$("q").parentElement;
+  const mic=document.createElement("button");
+  mic.textContent="🎤";mic.style.padding="10px 13px";
+  const clip=document.createElement("button");
+  clip.textContent="📎";clip.style.padding="10px 13px";
+  const file=document.createElement("input");
+  file.type="file";file.accept="audio/*,.ogg,.oga,.opus,.m4a,.mp3,.wav";file.style.display="none";
+  bar.insertBefore(mic,$("go"));
+  bar.insertBefore(clip,$("go"));
+  bar.appendChild(file);
+
+  async function transcribe(blob,name){
+    const key=getKey();
+    if(!key){add("Add your Groq key with 🔑 first.","tool");return}
+    $("st").textContent="listening…";
+    try{
+      const fd=new FormData();
+      fd.append("file",blob,name);
+      fd.append("model","whisper-large-v3-turbo");
+      const r=await fetch("https://api.groq.com/openai/v1/audio/transcriptions",
+        {method:"POST",headers:{authorization:"Bearer "+key},body:fd});
+      const d=await r.json();
+      if(!r.ok)throw new Error((d.error&&d.error.message)||("HTTP "+r.status));
+      const t=(d.text||"").trim();
+      $("st").textContent="ready";
+      if(t)send(t);else add("I could not hear anything.","tool");
+    }catch(e){
+      $("st").textContent="ready";
+      add("Voice error: "+e.message,"tool");
+    }
+  }
+
+  let rec=null,chunks=[],stream=null;
+  mic.onclick=async()=>{
+    if(rec&&rec.state==="recording"){rec.stop();return}
+    try{stream=await navigator.mediaDevices.getUserMedia({audio:true})}
+    catch(e){add("Microphone is blocked. Use 📎 to attach a voice file instead.","tool");return}
+    chunks=[];
+    rec=new MediaRecorder(stream);
+    rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+    rec.onstop=()=>{
+      stream.getTracks().forEach(t=>t.stop());
+      mic.textContent="🎤";mic.style.background="";
+      const type=rec.mimeType||"audio/webm";
+      const blob=new Blob(chunks,{type});
+      if(blob.size<1000)return;
+      const ext=type.includes("mp4")?"m4a":type.includes("ogg")?"ogg":"webm";
+      transcribe(blob,"voice."+ext);
+    };
+    rec.start();
+    mic.textContent="⏹";mic.style.background="#b3261e";
+  };
+
+  clip.onclick=()=>file.click();
+  file.onchange=()=>{
+    const f=file.files[0];file.value="";
+    if(!f)return;
+    transcribe(f,f.name.replace(/\.oga$/i,".ogg"));
+  };
+})();
+</script>
+</body>
+</html>
